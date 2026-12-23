@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const LABEL = { done: '完了', none: '操作なし', exception: '例外' };
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -118,7 +118,7 @@ const nameDlg = (title, val, max, used, yes = '保存') => open_(
     if (msg) $('.err', dlg).textContent = msg; else close(v);
   }; });
 const pickDlg = (title, groups, yes) => open_(
-  `<h3>${esc(title)}</h3>${groups.map(g => `${g.name ? `<h2>${esc(g.name)}</h2>` : ''}${g.items.map(i => `<label class="pick ${i.off ? 'off' : ''}"><input type="checkbox" value="${esc(i.id)}" ${i.off ? 'disabled' : ''}><span>${esc(i.name)}<br><small class="sub">${i.off ? '登録済み' : i.sub}</small></span></label>`).join('')}`).join('')}
+  `<h3>${esc(title)}</h3>${groups.map(g => `${g.name ? `<h2>${esc(g.name)}</h2>` : ''}${g.items.map(i => `<label class="pick"><input type="checkbox" value="${esc(i.id)}"><span>${esc(i.name)}<br><small class="sub">${esc(i.sub)}</small></span></label>`).join('')}`).join('')}
    <div class="acts"><button class="btn" data-r="">キャンセル</button><button class="btn main" id="ok" disabled>${yes}</button></div>`,
   close => { const got = () => [...dlg.querySelectorAll('input:checked')].map(i => i.value);
     dlg.onchange = () => { const b = $('#ok', dlg); if (b) b.disabled = !got().length; };
@@ -129,8 +129,19 @@ const prop = id => master.properties.find(p => p.id === id);
 const names = (a, except) => a.filter(x => x !== except).map(x => x.name);
 const cloneItems = a => a.map(i => ({ id: uid(), name: i.name }));
 const cloneEq = (q, name = q.name) => ({ id: uid(), name, items: cloneItems(q.items) });
-function freeName(base, used) {
-  for (let n = 2, v = base; ; n++) { if (!used.includes(v)) return v; const s = `（${n}）`; v = [...base].slice(0, 50 - s.length).join('') + s; }
+function freeName(name, used) {
+  if (!used.includes(name)) return name;
+  const base = name.replace(/（\d+）$/, '') || name;   // 「A（2）」の次は「A（3）」
+  for (let n = 2; ; n++) { const s = `（${n}）`, v = [...base].slice(0, 50 - s.length).join('') + s; if (!used.includes(v)) return v; }
+}
+/** 設備をコピーして追加。同名があれば番号を付け、1件だけのときは名前を確認・変更できる */
+async function copyEqs(p, src) {
+  if (src.length === 1 && names(p.equipments).includes(src[0].name)) {
+    const v = await nameDlg('設備名を確認（棟や階の名前にもできます）', freeName(src[0].name, names(p.equipments)), 50, names(p.equipments), '追加');
+    if (!v) return false;
+    p.equipments.push(cloneEq(src[0], v));
+  } else src.forEach(q => p.equipments.push(cloneEq(q, freeName(q.name, names(p.equipments)))));
+  return true;
 }
 const newest = f => records.reduce((m, r) => f(r) && (!m || r.at > m.at) ? r : m, null);
 const tally = r => { const n = { done: 0, none: 0, exception: 0 }; r.items.forEach(i => n[i.result]++); return n; };
@@ -278,13 +289,13 @@ const acts = {
   async addEq() {
     const { p } = here(), others = master.properties.filter(x => x !== p && x.equipments.length), used = names(p.equipments);
     const k = await menuDlg('設備を追加', [['new', '空の設備を追加'], master.library.length && ['lib', '共通テンプレートから追加'], p.equipments.length && ['same', 'この物件の設備をコピー'], others.length && ['other', '他の物件からコピー']]);
-    const one = q => ({ id: q.id, name: q.name, sub: `${q.items.length}項目` });
+    const one = q => ({ id: q.id, name: q.name, sub: `${q.items.length}項目${used.includes(q.name) ? `・登録済み →「${freeName(q.name, used)}」で追加` : ''}` });
     if (k === 'new') { const v = await nameDlg('設備を追加', '', 50, used, '追加'); if (!v) return; p.equipments.push({ id: uid(), name: v, items: [] }); }
-    else if (k === 'lib') { const ids = await pickDlg('共通テンプレートを選ぶ', [{ items: master.library.map(t => ({ ...one(t), off: used.includes(t.name) })) }], '追加'); if (!ids) return; master.library.filter(t => ids.includes(t.id)).forEach(t => p.equipments.push(cloneEq(t))); }
-    else if (k === 'same') { const ids = await pickDlg('コピーする設備を選ぶ', [{ items: p.equipments.map(one) }], 'コピー'); if (!ids) return; p.equipments.filter(q => ids.includes(q.id)).forEach(q => p.equipments.push(cloneEq(q, freeName(q.name, names(p.equipments))))); }
+    else if (k === 'lib') { const ids = await pickDlg('共通テンプレートを選ぶ', [{ items: master.library.map(one) }], '追加'); if (!ids) return; if (!await copyEqs(p, master.library.filter(t => ids.includes(t.id)))) return; }
+    else if (k === 'same') { const ids = await pickDlg('コピーする設備を選ぶ', [{ items: p.equipments.map(one) }], 'コピー'); if (!ids) return; if (!await copyEqs(p, p.equipments.filter(q => ids.includes(q.id)))) return; }
     else if (k === 'other') {
-      const ids = await pickDlg('コピーする設備を選ぶ', others.map(o => ({ name: o.name, items: o.equipments.map(q => ({ ...one(q), off: used.includes(q.name) })) })), 'コピー'); if (!ids) return;
-      others.flatMap(o => o.equipments).filter(q => ids.includes(q.id)).forEach(q => p.equipments.push(cloneEq(q, freeName(q.name, names(p.equipments)))));
+      const ids = await pickDlg('コピーする設備を選ぶ', others.map(o => ({ name: o.name, items: o.equipments.map(one) })), 'コピー'); if (!ids) return;
+      if (!await copyEqs(p, others.flatMap(o => o.equipments).filter(q => ids.includes(q.id)))) return;
     } else return;
     changed();
   },
